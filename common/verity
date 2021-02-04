@@ -3,6 +3,8 @@
 #
 # Functions for setting up and testing fs-verity
 
+. common/btrfs
+
 _require_scratch_verity()
 {
 	_require_scratch
@@ -46,6 +48,15 @@ _require_scratch_verity()
 	# Merkle tree block size.  Currently all filesystems only support
 	# PAGE_SIZE for this.  This is also the default for 'fsverity enable'.
 	FSV_BLOCK_SIZE=$(get_page_size)
+}
+
+# Check for userspace tools needed to corrupt verity data or metadata.
+_require_fsverity_corruption()
+{
+	_require_xfs_io_command "fiemap"
+	if [ $FSTYP == "btrfs" ]; then
+		_require_btrfs_corrupt_block
+	fi
 }
 
 # Check for CONFIG_FS_VERITY_BUILTIN_SIGNATURES=y, as well as the userspace
@@ -146,6 +157,9 @@ _scratch_mkfs_verity()
 	case $FSTYP in
 	ext4|f2fs)
 		_scratch_mkfs -O verity
+		;;
+	btrfs)
+		_scratch_mkfs
 		;;
 	*)
 		_notrun "No verity support for $FSTYP"
