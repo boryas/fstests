@@ -1,0 +1,75 @@
+#! /bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# Copyright (c) 2022 Meta Platforms, Inc.  All Rights Reserved.
+#
+# FS QA Test 261
+#
+# Given a file with extents:
+# [0 : 4096) (inline)
+# [4096 : N] (prealloc)
+# if a user uses the ioctl BTRFS_IOC_LOGICAL_INO[_V2] asking for the file of the
+# non-inline extent, it results in reading the offset field of the inline
+# extent, which is meaningless (it is full of user data..). If we are
+# particularly lucky, it can be past the end of the extent buffer, resulting in
+# a crash. This test creates that circumstance and asserts that logical inode
+# resolution is still successful.
+#
+. ./common/preamble
+_begin_fstest auto quick
+
+# Import common functions.
+. ./common/filter
+. ./common/dmlogwrites
+
+# real QA test starts here
+
+# Modify as appropriate.
+_supported_fs btrfs
+_require_scratch
+_require_xfs_io_command "falloc"
+_require_xfs_io_command "fsync"
+_require_xfs_io_command "pwrite"
+
+dump_tree() {
+	$BTRFS_UTIL_PROG inspect-internal dump-tree $SCRATCH_DEV
+}
+
+get_extent_data() {
+	local ino=$1
+	dump_tree $SCRATCH_DEV | grep -A4 "($ino EXTENT_DATA "
+}
+
+get_prealloc_offset() {
+	local ino=$1
+	get_extent_data $ino | grep "disk byte" | awk '{print $5}'
+}
+
+_scratch_mkfs >/dev/null
+_scratch_mount
+
+f=$SCRATCH_MNT/f
+$XFS_IO_PROG -fc "pwrite -q 0 700" $f.extra
+touch $f.bad
+$XFS_IO_PROG -fc "falloc -k 0 1m" $f.bad
+$XFS_IO_PROG -fc fsync $f.bad
+ino=$(stat -c '%i' $f.bad)
+logical=$(get_prealloc_offset $ino)
+$XFS_IO_PROG -fc "pwrite -q 0 23" $f.bad
+$XFS_IO_PROG -fc fsync $f.bad
+$XFS_IO_PROG -fc "pwrite -q 0 23" $f.bad
+$XFS_IO_PROG -fc fsync $f.bad
+sync
+dump_tree >> $seqres.full
+
+for i in $(seq 122); do
+	$XFS_IO_PROG -fc "pwrite -q 0 8192" $f.$i
+done
+sync
+dump_tree >> $seqres.full
+
+btrfs inspect-internal logical-resolve $logical $SCRATCH_MNT | _filter_scratch
+_scratch_unmount
+
+echo "Silence is golden"
+status=0
+exit
