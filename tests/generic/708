@@ -23,13 +23,17 @@ _require_odirect
 _require_test_program dio-buf-fault
 src=$TEST_DIR/dio-buf-fault-$seq.src
 dst=$TEST_DIR/dio-buf-fault-$seq.dst
+sz=$((16 * 1024 * 1024))
 
 rm -rf "$src" "$dst"
 
 echo "Silence is golden"
 
-$XFS_IO_PROG -fc "pwrite -q -S 0xcd 0 $((2 * 1024 * 1024))" $src
-$here/src/dio-buf-fault $src $dst > /dev/null || _fail "failed doing the dio copy"
+$XFS_IO_PROG -fc "pwrite -q -S 0xcd 0 $sz" $src
+$here/src/dio-buf-fault $src $dst $sz 0 > /dev/null || _fail "failed doing the dio copy"
+diff $src $dst
+_test_cycle_mount
+$here/src/dio-buf-fault $src $src $(($sz / 2)) $(($sz / 4)) > /dev/null || _fail "failed doing the dio copy"
 diff $src $dst
 
 # success, all done

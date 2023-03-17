@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 /*
@@ -42,16 +43,17 @@ int prep_mmap_buffer(char *src_filename, void **addr)
 	return st.st_size;
 }
 
-int do_dio(char *dst_filename, void *buf, size_t sz)
+int do_dio(char *dst_filename, void *buf, size_t sz, loff_t off)
 {
 	int fd;
 	ssize_t ret;
+	size_t written = 0;
 
-	fd = open(dst_filename, O_CREAT | O_TRUNC | O_WRONLY | O_DIRECT, 0666);
+	fd = open(dst_filename, O_CREAT | O_WRONLY | O_DIRECT, 0666);
 	if (fd == -1)
 		err(1, "failed to open %s", dst_filename);
 	while (sz) {
-		ret = write(fd, buf, sz);
+		ret = pwrite(fd, buf, sz - written, off + written);
 		if (ret < 0) {
 			if (errno == -EINTR)
 				continue;
@@ -61,23 +63,26 @@ int do_dio(char *dst_filename, void *buf, size_t sz)
 			break;
 		}
 		buf += ret;
-		sz -= ret;
+		written += ret;
 	}
 	return sz;
 }
 
 int main(int argc, char *argv[]) {
 	size_t sz;
+	loff_t off;
 	void *buf = NULL;
 	char c;
 
-	if (argc != 3)
-		errx(1, "no in and out file name arguments given");
-	sz = prep_mmap_buffer(argv[1], &buf);
+	if (argc != 5)
+		errx(1, "usage: <in-file> <out-file> <sz> <off>");
+	prep_mmap_buffer(argv[1], &buf);
+	sz = strtoul(argv[3], NULL, 10);
+	off = strtoul(argv[4], NULL, 10);
 
 	/* touch the first page of the mapping to bring it into cache */
 	c = ((char *)buf)[0];
 	printf("%u\n", c);
 
-	do_dio(argv[2], buf, sz);
+	do_dio(argv[2], buf, sz, off);
 }
