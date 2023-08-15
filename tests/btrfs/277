@@ -84,15 +84,17 @@ _test_send_verity() {
 	echo "set subvolume read only"
 	$BTRFS_UTIL_PROG property set $subv ro true
 	echo "send subvolume"
-	$BTRFS_UTIL_PROG send $subv -f $stream -q >> $seqres.full
+	$BTRFS_UTIL_PROG send $subv -f $stream -q --proto 3 >> $seqres.full
 
 	echo "blow away fs"
 	_scratch_unmount
 	_scratch_mkfs >> $seqres.full
 	_scratch_mount
 
-	echo "receive sendstream"
+	echo "receive sendstream" | tee -a $seqres.full
+	$BTRFS_UTIL_PROG receive --dump -f $stream >> $seqres.full
 	$BTRFS_UTIL_PROG receive $SCRATCH_MNT -f $stream -q >> $seqres.full
+	echo "$?" >> $seqres.full
 
 	echo "check received subvolume..."
 	_scratch_cycle_mount
