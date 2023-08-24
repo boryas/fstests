@@ -1,0 +1,65 @@
+#! /bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# Copyright (c) 2023 Meta Platforms, Inc.  All Rights Reserved.
+#
+# FS QA Test 400
+#
+# Test btrfs qgroup hierarchies of various sizes to exercise ulist based faux
+# recursion when collecting a qgroup's hierarchy.
+
+. ./common/preamble
+_begin_fstest auto quick qgroup
+
+# Import common functions.
+# . ./common/filter
+
+# real QA test starts here
+
+# Modify as appropriate.
+_supported_fs btrfs
+_require_scratch
+
+SUBV=$SCRATCH_MNT/subv
+K=1024
+M=$(($K * $K))
+
+do_pyramid()
+{
+	local depth=$1
+	local i=1
+
+	_scratch_mkfs >> $seqres.full
+	_scratch_mount
+	$BTRFS_UTIL_PROG subvolume create $SUBV >> $seqres.full
+	$BTRFS_UTIL_PROG quota enable $SCRATCH_MNT
+	while [ $i -le $depth ]; do
+		local j=1
+		while [ $j -le $i ]; do
+			$BTRFS_UTIL_PROG qgroup create $i/$j $SCRATCH_MNT >> $seqres.full
+			local k=1
+			while [ $k -lt $i ]; do
+				$BTRFS_UTIL_PROG qgroup assign $((i-1))/$k $i/$j $SCRATCH_MNT >> $seqres.full
+				k=$(($k+1))
+			done
+			j=$(($j+1))
+		done
+		i=$((i+1))
+	done
+
+	$BTRFS_UTIL_PROG qgroup assign 0/256 1/1 $SCRATCH_MNT >> $seqres.full
+	$XFS_IO_PROG -fc "pwrite -q 0 $M" $SUBV/f
+
+	sync
+	$BTRFS_UTIL_PROG qgroup show $SCRATCH_MNT >> $seqres.full
+	_scratch_unmount
+}
+
+for i in $(seq 5); do
+	do_pyramid $i
+done
+
+echo "Silence is golden"
+
+# success, all done
+status=0
+exit
