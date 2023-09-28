@@ -723,6 +723,7 @@ _check_regular_qgroup()
 _qgroup_rescan()
 {
 	local mnt=$1
+	local dev=$(findmnt -n -o SOURCE $mnt)
 
 	_check_regular_qgroup $dev || return 1
 	_run_btrfs_util_prog quota rescan -w $mnt
@@ -733,8 +734,7 @@ _require_qgroup_rescan()
 	_scratch_mkfs >>$seqres.full 2>&1
 	_scratch_mount
 	_run_btrfs_util_prog quota enable $SCRATCH_MNT
-	$BTRFS_UTIL_PROG quota rescan -w $SCRATCH_MNT || \
-		_notrun "not able to run quota rescan"
+	$BTRFS_UTIL_PROG quota rescan -w $SCRATCH_MNT ||  _notrun "not able to run quota rescan"
 	_scratch_unmount
 }
 
@@ -749,9 +749,9 @@ _require_scratch_qgroup()
 
 _require_scratch_enable_simple_quota()
 {
-    _scratch_mkfs >>$seqres.full 2>&1
-    _scratch_mount
+	_scratch_mkfs >>$seqres.full 2>&1
+	_scratch_mount
 	_qgroup_mode $SCRATCH_DEV | grep 'squota' && _notrun "cannot enable simple quota; on by default"
-    $BTRFS_UTIL_PROG quota enable --simple $SCRATCH_MNT || _notrun "simple quotas not available"
+	$BTRFS_UTIL_PROG quota enable --simple $SCRATCH_MNT || _notrun "simple quotas not available"
 	_scratch_unmount
 }
