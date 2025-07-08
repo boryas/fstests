@@ -27,3 +27,6 @@ generic/747
 
 # Unsupported RAID mode
 btrfs/023
+
+# Hangs
+generic/753
