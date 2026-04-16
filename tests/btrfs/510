@@ -7,7 +7,7 @@
 # Test various race conditions between qgroup deletion and squota writes
 #
 . ./common/preamble
-_begin_fstest auto quick qgroup subvol clone
+_begin_fstest auto qgroup subvol clone balance
 
 # Import common functions.
 . ./common/reflink
@@ -18,7 +18,7 @@ _begin_fstest auto quick qgroup subvol clone
 _require_scratch_reflink
 _require_cp_reflink
 _require_scratch_enable_simple_quota
-_require_no_compress
+#_require_no_compress
 
 _fixed_by_kernel_commit xxxxxxxxxxxx "btrfs: forbid deleting live subvol qgroup"
 _fixed_by_kernel_commit xxxxxxxxxxxx "btrfs: forbid creating subvol qgroups"
@@ -66,6 +66,7 @@ add_to_deleted_owner()
     prepare
     subvid1=$(_btrfs_get_subvolid $SCRATCH_MNT subv1)
 
+    $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT
     $BTRFS_UTIL_PROG subvolume delete $subv1 >> $seqres.full
     $BTRFS_UTIL_PROG qgroup destroy 0/$subvid1 $SCRATCH_MNT >> $seqres.full
     $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT
@@ -74,8 +75,123 @@ add_to_deleted_owner()
     _scratch_unmount
 }
 
+# Create a subvol, destroy its qgroup before delayed refs update rfer/excl.
+# On an unfixed kernel the qgroup destroy succeeds (rfer == 0), silently
+# losing the alloc delta. On a fixed kernel the destroy is refused because
+# the ROOT_ITEM still exists.
+same_txn_destroy_race()
+{
+    echo "same txn destroy race"
+    prepare
+
+    # Commit so the next subvol create starts a fresh transaction.
+    $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT
+
+    # New subvol -- tree block alloc delayed ref is pending, rfer/excl=0.
+    local subv3=$SCRATCH_MNT/subv3
+    $BTRFS_UTIL_PROG subvolume create $subv3 >> $seqres.full
+    local subvid3=$(_btrfs_get_subvolid $SCRATCH_MNT subv3)
+
+    # rfer/excl still 0 (delayed refs not flushed). Destroy should fail
+    # because the ROOT_ITEM exists.
+    $BTRFS_UTIL_PROG qgroup destroy 0/$subvid3 $SCRATCH_MNT 2>&1
+
+    _scratch_unmount
+}
+
+# Enable squotas on a filesystem that already has a subvolume with data.
+# Pre-existing extents have generation < qgroup_enable_gen, so the qgroup's
+# rfer/excl stay 0 permanently. On an unfixed kernel can_delete_squota_qgroup
+# only checks rfer/excl, so the qgroup can be destroyed for a live subvol.
+# On a fixed kernel, the ROOT_ITEM check prevents deletion.
+pre_existing_data_destroy()
+{
+    echo "pre-existing data destroy"
+    _scratch_mkfs >> $seqres.full
+    _scratch_mount
+
+    # Create subvol and write data BEFORE enabling squotas.
+    $BTRFS_UTIL_PROG subvolume create $subv1 >> $seqres.full
+    $XFS_IO_PROG -fc "pwrite -q 0 128K" $subv1/f
+    sync
+
+    # Enable squotas. Pre-existing data is not accounted (gen < enable_gen).
+    $BTRFS_UTIL_PROG quota enable --simple $SCRATCH_MNT
+    $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT
+
+    local subvid1=$(_btrfs_get_subvolid $SCRATCH_MNT subv1)
+
+    # Destroy the qgroup. rfer/excl = 0 because data predates squotas.
+    # Should fail because the ROOT_ITEM still exists.
+    $BTRFS_UTIL_PROG qgroup destroy 0/$subvid1 $SCRATCH_MNT 2>&1
+
+    _scratch_unmount
+}
+
+# Enable squotas on an existing filesystem with shared data (snapshots),
+# then delete the owning subvolume (qgroup removed because rfer == 0),
+# then balance. Balance COWs shared tree blocks in the reloc tree;
+# copy_extent_buffer_full preserves btrfs_header_owner = dead subvol.
+# When a transaction commit splits alloc and free of the reloc tree blocks:
+#   alloc delta (metadata): ENOENT swallowed (line 1743)
+#   free delta (metadata): ENOENT -> abort (line 2995)
+# Force transaction commits during balance to widen the window.
+balance_after_enable_on_existing()
+{
+    echo "balance after enable on existing"
+    _scratch_mkfs >> $seqres.full
+    _scratch_mount -o commit=1
+
+    # Create subvol with data BEFORE enabling squotas.
+    $BTRFS_UTIL_PROG subvolume create $subv1 >> $seqres.full
+    for i in $(seq 1 500); do
+        $XFS_IO_PROG -fc "pwrite -q 0 8K" $subv1/file_$i
+    done
+    sync
+
+    # Snapshot to share tree blocks (header_owner = subv1).
+    $BTRFS_UTIL_PROG subvolume snapshot $subv1 $subv2 >> $seqres.full
+    sync
+
+    local subvid1=$(_btrfs_get_subvolid $SCRATCH_MNT subv1)
+
+    # Enable squotas. Pre-existing data: rfer/excl = 0.
+    $BTRFS_UTIL_PROG quota enable --simple $SCRATCH_MNT
+    sync
+
+    # Delete owner subvol. rfer = 0 -> cleanup deletes qgroup.
+    $BTRFS_UTIL_PROG subvolume delete $subv1 >> $seqres.full
+    local tries=0
+    while [ $tries -lt 30 ]; do
+        $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT >> $seqres.full 2>&1
+        local remaining=$($BTRFS_UTIL_PROG subvolume list -d $SCRATCH_MNT 2>/dev/null | wc -l)
+        [ "$remaining" -eq 0 ] && break
+        sleep 1
+        tries=$((tries + 1))
+    done
+
+    # Force transaction commits during balance to split reloc tree
+    # alloc/free across transactions.
+    (while true; do
+        $BTRFS_UTIL_PROG filesystem sync $SCRATCH_MNT >> $seqres.full 2>&1
+        sleep 0.1
+    done) &
+    local sync_pid=$!
+
+    $BTRFS_UTIL_PROG balance start -dusage=100 $SCRATCH_MNT >> $seqres.full 2>&1
+    kill $sync_pid 2>/dev/null
+    wait $sync_pid 2>/dev/null || true
+
+    touch $SCRATCH_MNT/rw_test 2>/dev/null || echo "filesystem went read-only"
+    rm -f $SCRATCH_MNT/rw_test 2>/dev/null
+
+    _scratch_unmount
+}
+
 free_from_deleted_owner
 add_to_deleted_owner
+same_txn_destroy_race
+pre_existing_data_destroy
 
 # success, all done
 status=0
